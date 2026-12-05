@@ -13,12 +13,16 @@ from ccai.errors.exceptions import ConfigurationError
 from ccai.taskplus.model.flownode import FlowNode
 from ccai.taskplus.model.task import Task
 from ccai.taskplus.model.taskgroup import TaskGroup
-from ccai.taskplus.model.workflow import Workflow
+from ccai.taskplus.model.workflow import Workflow, collect_node_names, full_node_name, resolve_jump_target
 
 
 class JumpContext:
     def __init__(self):
+        # The full dotted name of the node an 'onfailure'/'onsuccess' jump is seeking, the
+        # task that jumped, and the full dotted names of every node in the flow.
         self.seeking_node = None
+        self.seeking_from = None
+        self.node_names = []
         return
 
 
@@ -62,6 +66,7 @@ class FlowEngine:
         flowstate = {}
         errors = []
         jump_context = JumpContext()
+        jump_context.node_names = collect_node_names(flowitems)
 
         # Publish the workflow 'environment' section so it takes effect in this process and in every
         # sub-process the tasks launch, then restore the previous values once the flow has run.
@@ -79,6 +84,15 @@ class FlowEngine:
                 else:
                     os.environ[env_name] = prev_value
 
+        if jump_context.seeking_node is not None:
+            # The jump target was never reached (unknown, or not after the task that jumped), so the
+            # rest of the flow was skipped; that must not be reported as success.
+            failure_info = {
+                "node": jump_context.seeking_from,
+                "unreached_target": jump_context.seeking_node,
+            }
+            errors.append(failure_info)
+
         if len(errors) > 0:
             result_code = 1
 
@@ -86,18 +100,25 @@ class FlowEngine:
 
 
     def process_flowitems(self, environment: Dict[str, str], parameters: Dict[str, Any], flowstate: Dict[str, Any], errors: List,
-                        flowitems: List[FlowNode], jump_context: JumpContext):
+                        flowitems: List[FlowNode], jump_context: JumpContext, name_prefix: str = ""):
 
         for fitem in flowitems:
 
             node_label = fitem.label
+            node_name = full_node_name(name_prefix, node_label)
 
-            # If we are seeking a specific node, skip any nodes that are not that node
+            # If we are seeking a specific node, skip any nodes that are not that node; descend into a
+            # task group that holds the node being sought (the group's 'if' does not apply to the jump).
             if jump_context.seeking_node is not None:
-                if jump_context.seeking_node != node_label:
+                if jump_context.seeking_node == node_name:
+                    jump_context.seeking_node = None
+                    jump_context.seeking_from = None
+                elif isinstance(fitem, TaskGroup) and jump_context.seeking_node.startswith(node_name + "."):
+                    self.process_flowitems(environment, parameters, flowstate, errors, fitem.items,
+                                           jump_context, name_prefix=node_name)
                     continue
                 else:
-                    jump_context.seeking_node = None
+                    continue
 
             include_node = True
             if fitem.if_expr is not None:
@@ -111,7 +132,7 @@ class FlowEngine:
                         if fitem.onfailure is not None:
                             # The failure is routed to a handler node -- treat it
                             # as handled and let the handler decide the outcome.
-                            jump_context.seeking_node = fitem.onfailure
+                            self._begin_jump(jump_context, node_name, fitem.onfailure)
                         else:
                             # An unhandled task failure must surface so that
                             # execute() returns a non-zero code (CI gating).
@@ -121,14 +142,34 @@ class FlowEngine:
                             }
                             errors.append(failure_info)
                     elif fitem.onsuccess is not None:
-                        jump_context.seeking_node = fitem.onsuccess
+                        self._begin_jump(jump_context, node_name, fitem.onsuccess)
 
                 elif isinstance(fitem, TaskGroup):
 
                     group_items = fitem.items
 
                     self.process_flowitems(environment, parameters, flowstate, errors, group_items,
-                                           jump_context)
+                                           jump_context, name_prefix=node_name)
 
+        return
+
+
+    def _begin_jump(self, jump_context: JumpContext, source_name: str, target: str):
+        """
+            Starts seeking the node an ``onfailure`` / ``onsuccess`` target names.  A task
+            inside a task group is targeted by its full dotted name (``group.task``); a
+            sibling inside the same group can also be named by its label.  A target that
+            names no node is sought as given, so it stays pending and fails the run.
+
+            :param jump_context: The jump state of the run.
+            :param source_name: The full dotted name of the task that jumps.
+            :param target: The ``onfailure`` / ``onsuccess`` value of the task.
+        """
+        resolved_name = resolve_jump_target(jump_context.node_names, source_name, target)
+        if resolved_name is None:
+            resolved_name = target
+
+        jump_context.seeking_node = resolved_name
+        jump_context.seeking_from = source_name
         return
 
