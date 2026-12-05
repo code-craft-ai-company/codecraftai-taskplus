@@ -3,7 +3,11 @@
 from typing import Any, Dict, List
 
 import logging
+import os
+import shutil
+import sys
 import tempfile
+import unittest.mock
 
 from ccai.testbase import verification
 
@@ -108,4 +112,90 @@ def test_perform_task_with_exit_five_returns_five() -> None:
     exit_code = task.perform_task(environment={}, parameters={}, flowstate={})
 
     verification.assert_equal(exit_code, 5)
+    return
+
+
+def _make_temporary_file_factory(directory: str):
+    """
+        Build a replacement for :py:func:`ccai.thisapp.paths.get_temporary_file` that creates
+        the temporary script in ``directory`` (the output directory is cached on first use).
+
+        :param directory: The directory in which the temporary files are created.
+
+        :returns: The replacement function.
+    """
+
+    def _temporary_file(suffix: str = "", prefix: str = "") -> str:
+        fd, path = tempfile.mkstemp(suffix=suffix, prefix=prefix, dir=directory)
+        os.close(fd)
+        return path
+
+    rtnval = _temporary_file
+    return rtnval
+
+
+def test_perform_task_with_non_utf8_output_returns_exit_code() -> None:
+    """:py:meth:`perform_task` returns the exit code of a script whose output is not valid UTF-8 (MYT-498)."""
+
+    _ensure_runtime_paths_configured()
+
+    script_line = '"%s" -c "import sys; sys.stdout.buffer.write(bytes([255, 254]))"' % sys.executable
+    task_info: Dict[str, Any] = {"script": [script_line]}
+    task = ShellScript(ordinal="3", label="sh", task_info=task_info, logger=_make_logger())
+
+    exit_code = task.perform_task(environment={}, parameters={}, flowstate={})
+
+    verification.assert_equal(exit_code, 0)
+    return
+
+
+def test_perform_task_runs_when_output_directory_contains_a_space() -> None:
+    """:py:meth:`perform_task` runs the script when its temporary path contains a space (MYT-813)."""
+
+    space_dir = tempfile.mkdtemp(prefix="taskplus test out ")
+    try:
+        task_info: Dict[str, Any] = {"script": ["exit 0"]}
+        task = ShellScript(ordinal="4", label="sh", task_info=task_info, logger=_make_logger())
+
+        with unittest.mock.patch("ccai.taskplus.tasks.shellscript.get_temporary_file",
+                                 _make_temporary_file_factory(space_dir)):
+            exit_code = task.perform_task(environment={}, parameters={}, flowstate={})
+    finally:
+        shutil.rmtree(space_dir, ignore_errors=True)
+
+    verification.assert_equal(exit_code, 0)
+    return
+
+
+def test_perform_task_accepts_a_block_string_script() -> None:
+    """:py:meth:`perform_task` runs a script given as a YAML block string as-is (MYT-813)."""
+
+    _ensure_runtime_paths_configured()
+
+    task_info: Dict[str, Any] = {"script": "echo one\nexit 7\n"}
+    task = ShellScript(ordinal="5", label="sh", task_info=task_info, logger=_make_logger())
+
+    exit_code = task.perform_task(environment={}, parameters={}, flowstate={})
+
+    verification.assert_equal(exit_code, 7)
+    return
+
+
+def test_perform_task_removes_the_temporary_script() -> None:
+    """:py:meth:`perform_task` removes the temporary script file after it has run (MYT-813)."""
+
+    script_dir = tempfile.mkdtemp(prefix="taskplus-test-scripts-")
+    try:
+        task_info: Dict[str, Any] = {"script": ["exit 0"]}
+        task = ShellScript(ordinal="6", label="sh", task_info=task_info, logger=_make_logger())
+
+        with unittest.mock.patch("ccai.taskplus.tasks.shellscript.get_temporary_file",
+                                 _make_temporary_file_factory(script_dir)):
+            task.perform_task(environment={}, parameters={}, flowstate={})
+
+        remaining_files = os.listdir(script_dir)
+    finally:
+        shutil.rmtree(script_dir, ignore_errors=True)
+
+    verification.assert_equal(remaining_files, [])
     return

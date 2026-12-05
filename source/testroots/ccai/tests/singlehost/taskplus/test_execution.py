@@ -11,6 +11,7 @@
 
 import logging
 import os
+import warnings
 
 from ccai.testbase import verification
 
@@ -260,3 +261,40 @@ def test_execute_workflow_publishes_environment_variables() -> None:
     return
 
 
+def test_execute_workflow_with_task_returns_zero() -> None:
+    """execute_workflow passes the environment and flow state to the tasks it runs (MYT-811)."""
+
+    workflow = [
+        {"task": "demo", "tasktype": _GIT_TASKTYPE},
+    ]
+
+    result_code = execute_workflow(_LOGGER, environment={}, parameters={}, workflow=workflow)
+
+    verification.assert_equal(result_code, 0)
+    return
+
+
+def test_execute_workflow_with_task_inside_taskgroup_returns_zero() -> None:
+    """execute_workflow passes the environment and flow state to the tasks inside a task group (MYT-811)."""
+
+    workflow = [
+        {"taskgroup": "outer", "items": [{"task": "demo", "tasktype": _GIT_TASKTYPE}]},
+    ]
+
+    result_code = execute_workflow(_LOGGER, environment={}, parameters={}, workflow=workflow)
+
+    verification.assert_equal(result_code, 0)
+    return
+
+
+def test_execute_workflow_warns_that_it_is_deprecated() -> None:
+    """execute_workflow emits a DeprecationWarning pointing to Workflow and FlowEngine (MYT-811)."""
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        execute_workflow(_LOGGER, environment={}, parameters={}, workflow=[])
+
+    deprecations = [warn for warn in caught if issubclass(warn.category, DeprecationWarning)]
+
+    verification.assert_true(len(deprecations) > 0)
+    return

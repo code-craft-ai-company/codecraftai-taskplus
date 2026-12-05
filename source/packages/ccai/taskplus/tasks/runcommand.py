@@ -20,6 +20,7 @@ import subprocess
 from ccai.xmodules.xformatting import indent_lines
 
 from ccai.taskplus.model.task import Task
+from ccai.taskplus.tasks.outputtext import decode_output_text
 
 class RunCommand(Task):
     """
@@ -48,8 +49,8 @@ class RunCommand(Task):
         stdout, stderr = proc.communicate()
         exit_code = proc.wait()
 
-        stdout = stdout.decode()
-        stderr = stderr.decode()
+        stdout = decode_output_text(stdout)
+        stderr = decode_output_text(stderr)
 
         log_msg_lines = [
             "RESULT CODE: %d" % exit_code,

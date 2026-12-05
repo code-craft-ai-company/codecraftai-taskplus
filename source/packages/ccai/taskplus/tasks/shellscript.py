@@ -16,6 +16,7 @@ __credits__ = []
 from typing import Any, Dict, Optional
 
 import os
+import shlex
 import stat
 import subprocess
 
@@ -23,6 +24,7 @@ from ccai.thisapp.paths import get_temporary_file
 from ccai.xmodules.xformatting import indent_lines
 
 from ccai.taskplus.model.task import Task
+from ccai.taskplus.tasks.outputtext import decode_output_text
 
 class ShellScript(Task):
     """
@@ -43,7 +45,11 @@ class ShellScript(Task):
 
     def perform_task(self, environment: Dict[str, str], parameters: Optional[Dict[str, Any]], flowstate: Dict[str, Any]) -> int:
 
-        script_content = os.linesep.join(self._script)
+        # The 'script' entry is either a list of lines or a YAML block string that is used as-is.
+        if isinstance(self._script, str):
+            script_content = self._script
+        else:
+            script_content = os.linesep.join(self._script)
 
         # The platform shell only runs script files it recognizes, so the suffix has to match the shell.
         if os.name == "nt":
@@ -60,13 +66,22 @@ class ShellScript(Task):
 
         os.chmod(tempfile, stat.S_IREAD | stat.S_IWRITE | stat.S_IEXEC)
 
-        # Hand the script path to the shell as a single string so it is not re-quoted on Windows.
-        proc = subprocess.Popen(tempfile, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True)
-        stdout, stderr = proc.communicate()
-        exit_code = proc.wait()
+        # Hand the script path to the shell as a single string so it is not re-quoted on Windows, but
+        # quote it for that shell so an output directory with a space or other metacharacter still works.
+        if os.name == "nt":
+            script_command = subprocess.list2cmdline([tempfile])
+        else:
+            script_command = shlex.quote(tempfile)
 
-        stdout_text = stdout.decode()
-        stderr_text = stderr.decode()
+        try:
+            proc = subprocess.Popen(script_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True)
+            stdout, stderr = proc.communicate()
+            exit_code = proc.wait()
+        finally:
+            os.remove(tempfile)
+
+        stdout_text = decode_output_text(stdout)
+        stderr_text = decode_output_text(stderr)
 
         log_msg_script = [
             "RESULT CODE: %d" % exit_code,

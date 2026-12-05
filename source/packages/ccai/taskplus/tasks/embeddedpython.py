@@ -39,11 +39,23 @@ class EmbeddedPython(Task):
 
         exit_status = 0
 
+        # Execute the inline python script in a single namespace that holds the module globals
+        # and the task arguments.  Separate globals and locals dictionaries would run the script
+        # like a class body, so functions defined by the script could not see its own imports
+        # and variables.
+        script_namespace = dict(globals())
+        script_namespace["self"] = self
+        script_namespace["environment"] = environment
+        script_namespace["parameters"] = parameters
+        script_namespace["flowstate"] = flowstate
+
         try:
-            # Execute the inline python script in the context of the current
-            # globals and locals.
-            exec(script_content, globals(), locals())
+            script_code = compile(script_content, "<embedded-python %s>" % self._label, "exec")
+            exec(script_code, script_namespace)
         except Exception:
+            # The task reports a failing script through its exit status; log the traceback so
+            # the cause of the failure is visible in the task log.
+            self._logger.exception("The embedded python script of task %r (%s) failed." % (self._label, self._ordinal))
             exit_status = 1
 
         return exit_status

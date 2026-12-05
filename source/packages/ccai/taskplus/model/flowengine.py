@@ -6,6 +6,10 @@ __credits__ = []
 
 from typing import Any, Dict, List
 
+import os
+
+from ccai.errors.exceptions import ConfigurationError
+
 from ccai.taskplus.model.flownode import FlowNode
 from ccai.taskplus.model.task import Task
 from ccai.taskplus.model.taskgroup import TaskGroup
@@ -31,7 +35,17 @@ class FlowEngine:
         # (plus ``environment``/``parameters``) so conditional flow can reference
         # accumulated state. (Previously this read the always-empty instance
         # ``self._flowstate`` and was passed no per-run state at all.)
-        eval_result = eval(if_expr)
+
+        # YAML loads 'if: true' or 'if: 1' as a bool or a number rather than as
+        # expression text, so a literal value is taken for its truth value.
+        if isinstance(if_expr, (bool, int, float)):
+            eval_result = bool(if_expr)
+        elif isinstance(if_expr, str):
+            eval_result = eval(if_expr)
+        else:
+            errmsg = "An 'if' condition must be an expression string, a boolean or a number, got {} {!r}.".format(
+                type(if_expr).__name__, if_expr)
+            raise ConfigurationError(errmsg)
 
         return eval_result
 
@@ -49,7 +63,21 @@ class FlowEngine:
         errors = []
         jump_context = JumpContext()
 
-        self.process_flowitems(environment, parameters, flowstate, errors, flowitems, jump_context)
+        # Publish the workflow 'environment' section so it takes effect in this process and in every
+        # sub-process the tasks launch, then restore the previous values once the flow has run.
+        previous_environment = {}
+        for env_name, env_value in environment.items():
+            previous_environment[env_name] = os.environ.get(env_name, None)
+            os.environ[env_name] = str(env_value)
+
+        try:
+            self.process_flowitems(environment, parameters, flowstate, errors, flowitems, jump_context)
+        finally:
+            for env_name, prev_value in previous_environment.items():
+                if prev_value is None:
+                    os.environ.pop(env_name, None)
+                else:
+                    os.environ[env_name] = prev_value
 
         if len(errors) > 0:
             result_code = 1

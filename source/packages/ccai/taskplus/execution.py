@@ -5,6 +5,11 @@
                of an individual workpacket.
 
 .. moduleauthor:: Myron Walker <myron.walker@gmail.com>
+
+.. deprecated::
+    This legacy function-based execution module is kept for compatibility and will be removed in
+    the next major version.  Use :class:`ccai.taskplus.model.workflow.Workflow` and
+    :class:`ccai.taskplus.model.flowengine.FlowEngine` instead.
 """
 
 __author__ = "Myron Walker"
@@ -15,12 +20,19 @@ __credits__ = []
 from typing import Any, Dict, List
 
 import os
+import warnings
 
 from ccai.xmodules.ximport import import_by_name
 
 from ccai.errors.exceptions import ConfigurationError
 
 from ccai.taskplus.model.task import Task
+
+
+DEPRECATION_MESSAGE = (
+    "ccai.taskplus.execution is deprecated and will be removed in the next major version; "
+    "use ccai.taskplus.model.workflow.Workflow and ccai.taskplus.model.flowengine.FlowEngine instead."
+)
 
 
 class JumpContext:
@@ -30,6 +42,8 @@ class JumpContext:
 
 
 def execute_tasklist(logger, jump_context: JumpContext, parameters: dict, tasklist: List[Dict[str, Any]], ordinal_prefix: str=None, **kwargs):
+
+    warnings.warn(DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)
 
     result_code = 0
 
@@ -104,7 +118,7 @@ def execute_tasklist(logger, jump_context: JumpContext, parameters: dict, taskli
             tg_onfailure = tg_info.get("onfailure", None)
             tg_onsuccess = tg_info.get("onsuccess", None)
 
-            tg_result = execute_tasklist(logger, jump_context, parameters, tg_items, ordinal_prefix=group_prefix)
+            tg_result = execute_tasklist(logger, jump_context, parameters, tg_items, ordinal_prefix=group_prefix, **kwargs)
             if tg_result != 0:
                 result_code = 1
                 if tg_onfailure is not None:
@@ -120,6 +134,8 @@ def execute_tasklist(logger, jump_context: JumpContext, parameters: dict, taskli
 
 def execute_workflow(logger, *, environment: dict, parameters: dict, workflow: list, **kwargs):
 
+    warnings.warn(DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)
+
     # Publish the environment variables so they will take effect in the current
     # process and any sub-processes lauched from this process
     for key, val in environment.items():
@@ -127,6 +143,10 @@ def execute_workflow(logger, *, environment: dict, parameters: dict, workflow: l
 
     jump_context = JumpContext()
 
-    result_code = execute_tasklist(logger, jump_context, parameters, workflow)
+    # Task.execute requires the environment and the per-run flow state, so pass them to every task,
+    # including the tasks inside task groups.
+    flowstate = kwargs.pop("flowstate", {})
+    result_code = execute_tasklist(logger, jump_context, parameters, workflow, environment=environment,
+                                   flowstate=flowstate, **kwargs)
 
     return result_code

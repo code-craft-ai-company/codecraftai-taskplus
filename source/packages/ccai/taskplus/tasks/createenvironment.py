@@ -18,6 +18,7 @@ import os
 import subprocess
 
 from ccai.taskplus.model.task import Task
+from ccai.taskplus.tasks.outputtext import decode_output_text
 
 class CreateEnvironment(Task):
     """
@@ -70,10 +71,23 @@ class CreateEnvironment(Task):
                 exit_code = proc.wait()
 
                 if exit_code == 0:
-                    var_val = stdout.decode().strip()
-                    os.environ[var_name] = var_val
+                    try:
+                        var_val = stdout.decode().strip()
+                        os.environ[var_name] = var_val
+                    except UnicodeDecodeError as decode_err:
+                        # A value that does not decode cleanly is not set; it is reported as a failed
+                        # variable like a failing command, rather than aborting the whole workflow.
+                        errmsg_lines = [
+                            "Error creating environment variable '{}': the output is not valid UTF-8 ({}).".format(
+                                var_name, decode_err),
+                            "COMMAND: {}".format(var_command),
+                            "STDOUT: {}".format(decode_output_text(stdout))
+                        ]
+                        errmsg = os.linesep.join(errmsg_lines)
+                        self._logger.error(errmsg)
+                        status_code = 1
                 else:
-                    stderr_text = stderr.decode()
+                    stderr_text = decode_output_text(stderr)
                     errmsg_lines = [
                         "Error creating environment variable '{}' with:".format(var_name),
                         "COMMAND: {}".format(var_command),
