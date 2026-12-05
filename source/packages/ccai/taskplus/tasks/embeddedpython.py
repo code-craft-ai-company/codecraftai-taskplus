@@ -52,6 +52,23 @@ class EmbeddedPython(Task):
         try:
             script_code = compile(script_content, "<embedded-python %s>" % self._label, "exec")
             exec(script_code, script_namespace)
+        except SystemExit as sexit:
+            # A workflow step is the application boundary for its script: 'sys.exit()' ends the
+            # script, never the process hosting the workflow.  No code or 0 is success, a non-zero
+            # code is the task's exit status and a message is a failure (exit status 1) that is
+            # recorded in the task log, as the interpreter would print it.  ConfigurationError and
+            # SemanticError are not SystemExit and keep propagating.
+            exit_code = sexit.code
+            if exit_code is None or exit_code == 0:
+                exit_status = 0
+            elif isinstance(exit_code, int):
+                exit_status = int(exit_code)
+                self._logger.error("The embedded python script of task %r (%s) exited with status %d." % (
+                    self._label, self._ordinal, exit_code))
+            else:
+                exit_status = 1
+                self._logger.error("The embedded python script of task %r (%s) exited with: %s" % (
+                    self._label, self._ordinal, exit_code))
         except Exception:
             # The task reports a failing script through its exit status; log the traceback so
             # the cause of the failure is visible in the task log.

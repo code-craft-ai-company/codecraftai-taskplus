@@ -532,3 +532,133 @@ def test_evaluate_expression_with_list_raises_configuration_error() -> None:
 
     verification.assert_equal(raised, True)
     return
+
+
+# ---------------------------------------------------------------------------
+# FlowEngine.execute - jump targets inside task groups (MYT-496, D29)
+# ---------------------------------------------------------------------------
+
+
+def test_execute_onfailure_target_inside_a_later_group_runs_by_dotted_name() -> None:
+    """An ``onfailure`` target inside a later task group is reached by its full dotted name."""
+
+    failing_task = _make_task(label="fails", ordinal="1", return_code=3,
+                              node_info={"onfailure": "cleanup.handler"})
+    skipped_task = _make_task(label="skipped", ordinal="2")
+    before_handler = _make_task(label="before", ordinal="3.1")
+    handler_task = _make_task(label="handler", ordinal="3.2")
+    after_handler = _make_task(label="after", ordinal="3.3")
+    group = TaskGroup(ordinal="3", label="cleanup", node_info={},
+                      items=[before_handler, handler_task, after_handler], logger=_make_logger())
+    tail_task = _make_task(label="tail", ordinal="4")
+
+    workflow = Workflow(environment={}, parameters={}, flow=[failing_task, skipped_task, group, tail_task])
+    engine = FlowEngine()
+
+    result_code = engine.execute(workflow=workflow)
+
+    verification.assert_equal(skipped_task.call_count, 0)
+    verification.assert_equal(before_handler.call_count, 0)
+    verification.assert_equal(handler_task.call_count, 1)
+    verification.assert_equal(after_handler.call_count, 1)
+    verification.assert_equal(tail_task.call_count, 1)
+    verification.assert_equal(result_code, 0)
+    return
+
+
+def test_execute_onsuccess_target_inside_a_nested_group_runs_by_dotted_name() -> None:
+    """An ``onsuccess`` target two task groups deep is reached by its full dotted name."""
+
+    succ_task = _make_task(label="succ", ordinal="1", node_info={"onsuccess": "outer.inner.target"})
+    outer_head = _make_task(label="head", ordinal="2.1")
+    target_task = _make_task(label="target", ordinal="2.2.1")
+    inner_group = TaskGroup(ordinal="2.2", label="inner", node_info={}, items=[target_task],
+                            logger=_make_logger())
+    outer_group = TaskGroup(ordinal="2", label="outer", node_info={}, items=[outer_head, inner_group],
+                            logger=_make_logger())
+
+    workflow = Workflow(environment={}, parameters={}, flow=[succ_task, outer_group])
+    engine = FlowEngine()
+
+    result_code = engine.execute(workflow=workflow)
+
+    verification.assert_equal(outer_head.call_count, 0)
+    verification.assert_equal(target_task.call_count, 1)
+    verification.assert_equal(result_code, 0)
+    return
+
+
+def test_execute_task_inside_group_can_jump_to_sibling_or_top_level_node() -> None:
+    """A task inside a group reaches a sibling by its label and a top-level node by its name."""
+
+    sibling_jumper = _make_task(label="jumper", ordinal="1.1", node_info={"onsuccess": "sibling"})
+    skipped_in_group = _make_task(label="skipped", ordinal="1.2")
+    sibling_task = _make_task(label="sibling", ordinal="1.3", node_info={"onsuccess": "final"})
+    group = TaskGroup(ordinal="1", label="grp", node_info={},
+                      items=[sibling_jumper, skipped_in_group, sibling_task], logger=_make_logger())
+    skipped_top = _make_task(label="skipped-top", ordinal="2")
+    final_task = _make_task(label="final", ordinal="3")
+
+    workflow = Workflow(environment={}, parameters={}, flow=[group, skipped_top, final_task])
+    engine = FlowEngine()
+
+    result_code = engine.execute(workflow=workflow)
+
+    verification.assert_equal(skipped_in_group.call_count, 0)
+    verification.assert_equal(sibling_task.call_count, 1)
+    verification.assert_equal(skipped_top.call_count, 0)
+    verification.assert_equal(final_task.call_count, 1)
+    verification.assert_equal(result_code, 0)
+    return
+
+
+def test_execute_failure_with_unknown_onfailure_target_returns_non_zero() -> None:
+    """A failure routed to an ``onfailure`` target that names no node is not a success."""
+
+    failing_task = _make_task(label="fails", ordinal="1", return_code=3,
+                              node_info={"onfailure": "no-such-handler"})
+    after_task = _make_task(label="after", ordinal="2")
+
+    workflow = Workflow(environment={}, parameters={}, flow=[failing_task, after_task])
+    engine = FlowEngine()
+
+    result_code = engine.execute(workflow=workflow)
+
+    verification.assert_not_equal(result_code, 0)
+    return
+
+
+def test_execute_onsuccess_target_never_reached_returns_non_zero() -> None:
+    """An ``onsuccess`` target that is never reached (here: an earlier node) fails the run."""
+
+    first_task = _make_task(label="first", ordinal="1")
+    succ_task = _make_task(label="succ", ordinal="2", node_info={"onsuccess": "first"})
+    after_task = _make_task(label="after", ordinal="3")
+
+    workflow = Workflow(environment={}, parameters={}, flow=[first_task, succ_task, after_task])
+    engine = FlowEngine()
+
+    result_code = engine.execute(workflow=workflow)
+
+    verification.assert_equal(after_task.call_count, 0)
+    verification.assert_not_equal(result_code, 0)
+    return
+
+
+def test_execute_bare_label_does_not_reach_a_task_inside_another_group() -> None:
+    """A task inside a group is targeted by its full dotted name; its bare label does not reach it."""
+
+    failing_task = _make_task(label="fails", ordinal="1", return_code=3,
+                              node_info={"onfailure": "handler"})
+    handler_task = _make_task(label="handler", ordinal="2.1")
+    group = TaskGroup(ordinal="2", label="cleanup", node_info={}, items=[handler_task],
+                      logger=_make_logger())
+
+    workflow = Workflow(environment={}, parameters={}, flow=[failing_task, group])
+    engine = FlowEngine()
+
+    result_code = engine.execute(workflow=workflow)
+
+    verification.assert_equal(handler_task.call_count, 0)
+    verification.assert_not_equal(result_code, 0)
+    return

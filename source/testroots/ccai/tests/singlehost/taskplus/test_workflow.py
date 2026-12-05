@@ -478,3 +478,58 @@ def test_parse_deeply_nested_taskgroup_produces_dotted_ordinal() -> None:
     verification.assert_equal(deep_task.ordinal, "1.2.1")
     verification.assert_equal(deep_task.label, "deep")
     return
+
+
+# ---------------------------------------------------------------------------
+# onfailure / onsuccess targets (MYT-496, D29)
+# ---------------------------------------------------------------------------
+
+
+def _jump_yaml(jump_field: str, target: str) -> str:
+    """
+        Build a workflow whose first task jumps to ``target``, followed by a task group
+        'cleanup' that holds the task 'handler'.
+
+        :param jump_field: ``onfailure`` or ``onsuccess``.
+        :param target: The jump target.
+
+        :returns: The composed YAML document text.
+    """
+    yaml_lines = [
+        "name: jumps",
+        "flow:",
+        "  - task: first",
+        "    tasktype: {0}".format(_GIT_TASKTYPE),
+        "    {0}: {1}".format(jump_field, target),
+        "  - taskgroup: cleanup",
+        "    items:",
+        "      - task: handler",
+        "        tasktype: {0}".format(_GIT_TASKTYPE),
+    ]
+    rtnval = "\n".join(yaml_lines)
+    return rtnval
+
+
+def test_parse_jump_target_inside_group_by_dotted_name_is_accepted() -> None:
+    """An onfailure/onsuccess target inside a task group is accepted by its full dotted name."""
+
+    for jump_field in ("onfailure", "onsuccess"):
+        workflow = Workflow.parse(workflow_stream=StringIO(_jump_yaml(jump_field, "cleanup.handler")))
+
+        verification.assert_equal(getattr(workflow.flow[0], jump_field), "cleanup.handler")
+    return
+
+
+def test_parse_unknown_jump_target_raises_configuration_error() -> None:
+    """An onfailure/onsuccess target that names no node of the flow is a ConfigurationError."""
+
+    for jump_field in ("onfailure", "onsuccess"):
+        for target in ("no-such-node", "handler"):
+            raised = False
+            try:
+                Workflow.parse(workflow_stream=StringIO(_jump_yaml(jump_field, target)))
+            except ConfigurationError:
+                raised = True
+
+            verification.assert_equal(raised, True, "{0}: {1}".format(jump_field, target))
+    return

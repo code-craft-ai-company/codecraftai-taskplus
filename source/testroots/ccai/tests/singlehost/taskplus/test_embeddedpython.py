@@ -6,7 +6,9 @@ import logging
 
 from ccai.testbase import verification
 
+from ccai.taskplus.model.flowengine import FlowEngine
 from ccai.taskplus.model.task import Task
+from ccai.taskplus.model.workflow import Workflow
 from ccai.taskplus.tasks.embeddedpython import EmbeddedPython
 
 
@@ -151,4 +153,90 @@ def test_perform_task_with_raising_script_logs_the_error() -> None:
     error_records = [rec for rec in handler.records if rec.levelno >= logging.ERROR]
 
     verification.assert_equal(len(error_records), 1)
+    return
+
+
+# ---------------------------------------------------------------------------
+# sys.exit() in the script (MYT-497, D29)
+# ---------------------------------------------------------------------------
+
+
+def _run_script_recording_errors(script_lines: List[str], logger_name: str):
+    """
+        Run ``script_lines`` with :meth:`EmbeddedPython.perform_task`, keeping the records
+        the task logger receives; a ``SystemExit`` that escapes is returned as the status.
+
+        :param script_lines: The script to run.
+        :param logger_name: The name of the logger to give the task.
+
+        :returns: A tuple of the exit status and the ERROR records that were logged.
+    """
+    logger = logging.getLogger(logger_name)
+    handler = _ListHandler()
+    logger.addHandler(handler)
+    try:
+        task = EmbeddedPython(ordinal="0001", label="py", task_info={"script": script_lines}, logger=logger)
+        try:
+            exit_status = task.perform_task(environment={}, parameters={}, flowstate={})
+        except SystemExit:
+            exit_status = "SystemExit escaped"
+    finally:
+        logger.removeHandler(handler)
+
+    error_records = [rec for rec in handler.records if rec.levelno >= logging.ERROR]
+
+    rtnval = (exit_status, error_records)
+    return rtnval
+
+
+def test_perform_task_sys_exit_zero_is_success_and_does_not_exit_the_process() -> None:
+    """``sys.exit(0)`` and ``sys.exit()`` end the script as a success; the process keeps running."""
+
+    for exit_call in ("sys.exit(0)", "sys.exit()"):
+        exit_status, error_records = _run_script_recording_errors(
+            ["import sys", exit_call, "raise RuntimeError('not reached')"], "test-embeddedpython-exit-zero")
+
+        verification.assert_equal(exit_status, 0, exit_call)
+        verification.assert_equal(len(error_records), 0, exit_call)
+    return
+
+
+def test_perform_task_sys_exit_non_zero_returns_the_code_as_failure() -> None:
+    """``sys.exit(3)`` ends the script as a failure with exit status 3, logged at ERROR."""
+
+    exit_status, error_records = _run_script_recording_errors(["import sys", "sys.exit(3)"],
+                                                              "test-embeddedpython-exit-code")
+
+    verification.assert_equal(exit_status, 3)
+    verification.assert_equal(len(error_records), 1)
+    return
+
+
+def test_perform_task_sys_exit_with_message_is_a_failure_and_records_the_message() -> None:
+    """``sys.exit('message')`` ends the script as a failure (status 1) and logs the message."""
+
+    exit_status, error_records = _run_script_recording_errors(["import sys", "sys.exit('disk is full')"],
+                                                              "test-embeddedpython-exit-message")
+
+    verification.assert_equal(exit_status, 1)
+    verification.assert_equal(len(error_records), 1)
+    verification.assert_true("disk is full" in error_records[0].getMessage())
+    return
+
+
+def test_perform_task_sys_exit_failure_takes_the_onfailure_route() -> None:
+    """A script that calls ``sys.exit(2)`` inside a workflow routes to its ``onfailure`` handler."""
+
+    exiting_task = EmbeddedPython(ordinal="1", label="exits", logger=_make_logger(),
+                                  task_info={"script": ["import sys", "sys.exit(2)"], "onfailure": "handler"})
+    handler_task = EmbeddedPython(ordinal="2", label="handler", logger=_make_logger(),
+                                  task_info={"script": ["flowstate['handled'] = True"]})
+    flowstate_probe = EmbeddedPython(ordinal="3", label="probe", logger=_make_logger(),
+                                     task_info={"script": ["import sys", "sys.exit(0 if flowstate.get('handled') else 5)"]})
+
+    workflow = Workflow(environment={}, parameters={}, flow=[exiting_task, handler_task, flowstate_probe])
+
+    result_code = FlowEngine().execute(workflow=workflow)
+
+    verification.assert_equal(result_code, 0)
     return
