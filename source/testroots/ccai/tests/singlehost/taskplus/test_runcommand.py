@@ -3,6 +3,7 @@
 from typing import Any, Dict
 
 import logging
+import sys
 
 from ccai.testbase import verification
 
@@ -90,6 +91,19 @@ def test_perform_task_with_echo_returns_zero() -> None:
     """:py:meth:`perform_task` returns ``0`` for a simple ``echo`` command."""
 
     task_info: Dict[str, Any] = {"command": "echo hello"}
+    task = RunCommand(ordinal="0001", label="cmd", task_info=task_info, logger=_make_logger())
+
+    exit_code = task.perform_task(environment={}, parameters={}, flowstate={})
+
+    verification.assert_equal(exit_code, 0)
+    return
+
+
+def test_perform_task_with_non_utf8_output_returns_exit_code() -> None:
+    """:py:meth:`perform_task` returns the exit code of a command whose output is not valid UTF-8 (MYT-498)."""
+
+    command = '"%s" -c "import sys; sys.stdout.buffer.write(bytes([255, 254]))"' % sys.executable
+    task_info: Dict[str, Any] = {"command": command}
     task = RunCommand(ordinal="0001", label="cmd", task_info=task_info, logger=_make_logger())
 
     exit_code = task.perform_task(environment={}, parameters={}, flowstate={})

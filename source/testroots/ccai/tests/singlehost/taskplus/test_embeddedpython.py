@@ -96,3 +96,59 @@ def test_perform_task_with_empty_script_returns_zero() -> None:
 
     verification.assert_equal(exit_status, 0)
     return
+
+
+class _ListHandler(logging.Handler):
+    """A logging handler that keeps the records it receives."""
+
+    def __init__(self):
+        super().__init__(level=logging.DEBUG)
+        self.records: List[logging.LogRecord] = []
+        return
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+        return
+
+
+def test_perform_task_function_can_use_script_level_import() -> None:
+    """A function defined by the script can use the script's own imports (MYT-497)."""
+
+    script_lines: List[str] = ["import json", "def helper():", "    return json.dumps({'a': 1})", "helper()"]
+    task = EmbeddedPython(ordinal="0001", label="py", task_info={"script": script_lines}, logger=_make_logger())
+
+    exit_status = task.perform_task(environment={}, parameters={}, flowstate={})
+
+    verification.assert_equal(exit_status, 0)
+    return
+
+
+def test_perform_task_can_read_task_arguments() -> None:
+    """The script can read the ``parameters`` argument and set ``flowstate`` entries."""
+
+    script_lines: List[str] = ["flowstate['seen'] = parameters['value']"]
+    task = EmbeddedPython(ordinal="0001", label="py", task_info={"script": script_lines}, logger=_make_logger())
+
+    flowstate: Dict[str, Any] = {}
+    task.perform_task(environment={}, parameters={"value": 5}, flowstate=flowstate)
+
+    verification.assert_equal(flowstate.get("seen"), 5)
+    return
+
+
+def test_perform_task_with_raising_script_logs_the_error() -> None:
+    """A failing script is logged at ERROR level by the task logger (MYT-497)."""
+
+    logger = logging.getLogger("test-embeddedpython-failure")
+    handler = _ListHandler()
+    logger.addHandler(handler)
+    try:
+        task = EmbeddedPython(ordinal="0001", label="py", task_info={"script": ["1 / 0"]}, logger=logger)
+        task.perform_task(environment={}, parameters={}, flowstate={})
+    finally:
+        logger.removeHandler(handler)
+
+    error_records = [rec for rec in handler.records if rec.levelno >= logging.ERROR]
+
+    verification.assert_equal(len(error_records), 1)
+    return

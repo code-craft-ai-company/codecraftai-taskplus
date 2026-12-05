@@ -4,6 +4,7 @@ from typing import Any, Dict, List
 
 import logging
 import os
+import sys
 
 from ccai.testbase import verification
 
@@ -172,4 +173,29 @@ def test_perform_task_with_missing_value_and_command_does_not_raise() -> None:
     finally:
         if var_name in os.environ:
             del os.environ[var_name]
+    return
+
+
+def test_perform_task_with_non_utf8_command_output_reports_failure() -> None:
+    """A command whose output is not valid UTF-8 reports status 1 and leaves the variable unset (MYT-498)."""
+
+    var_name = "TASKPLUS_TEST_VAR_NON_UTF8"
+
+    if var_name in os.environ:
+        del os.environ[var_name]
+
+    command = '"%s" -c "import sys; sys.stdout.buffer.write(bytes([255, 254]))"' % sys.executable
+    variables: List[Dict[str, Any]] = [{"name": var_name, "command": command}]
+    task_info: Dict[str, Any] = {"variables": variables}
+    task = CreateEnvironment(ordinal="0001", label="env", task_info=task_info, logger=_make_logger())
+
+    try:
+        status_code = task.perform_task(environment={}, parameters={}, flowstate={})
+        is_set = var_name in os.environ
+    finally:
+        if var_name in os.environ:
+            del os.environ[var_name]
+
+    verification.assert_equal(status_code, 1)
+    verification.assert_equal(is_set, False)
     return

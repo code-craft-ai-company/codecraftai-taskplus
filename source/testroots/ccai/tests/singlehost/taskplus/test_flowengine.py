@@ -2,9 +2,14 @@
 
 from typing import Any, Dict, List, Optional, Tuple
 
+import io
 import logging
+import os
+import sys
 
 from ccai.testbase import verification
+
+from ccai.errors.exceptions import ConfigurationError
 
 from ccai.taskplus.model.flowengine import FlowEngine, JumpContext
 from ccai.taskplus.model.task import Task
@@ -410,4 +415,120 @@ def test_execute_with_empty_flow_returns_zero() -> None:
     result_code = engine.execute(workflow=workflow)
 
     verification.assert_equal(result_code, 0)
+    return
+
+
+# ---------------------------------------------------------------------------
+# FlowEngine.execute - workflow environment (MYT-495)
+# ---------------------------------------------------------------------------
+
+
+def _python_command(code: str) -> str:
+    """
+        Build a shell command line that runs ``code`` with the current Python interpreter,
+        valid for both '/bin/sh' and 'cmd.exe'.
+
+        :param code: The python source to run; it must not contain double quotes.
+
+        :returns: The command line.
+    """
+    rtnval = '"%s" -c "%s"' % (sys.executable, code)
+    return rtnval
+
+
+def test_execute_publishes_workflow_environment_to_run_command() -> None:
+    """A variable of the workflow 'environment' section is visible to the commands the workflow runs."""
+
+    env_key = "TASKPLUS_TEST_FLOW_ENV"
+    os.environ.pop(env_key, None)
+
+    check_code = "import os, sys; sys.exit(0 if os.environ.get('%s') == 'hello' else 1)" % env_key
+    document = os.linesep.join([
+        "name: env",
+        "environment:",
+        "  %s: hello" % env_key,
+        "flow:",
+        "  - task: check",
+        "    tasktype: ccai.taskplus.tasks.runcommand@RunCommand",
+        "    command: '%s'" % _python_command(check_code).replace("'", "''"),
+    ])
+    workflow = Workflow.parse(io.StringIO(document))
+
+    try:
+        result_code = FlowEngine().execute(workflow=workflow)
+    finally:
+        os.environ.pop(env_key, None)
+
+    verification.assert_equal(result_code, 0)
+    return
+
+
+def test_execute_restores_process_environment_after_the_run() -> None:
+    """The workflow 'environment' section is published only for the run of the flow."""
+
+    env_key = "TASKPLUS_TEST_FLOW_ENV_RESTORE"
+    os.environ.pop(env_key, None)
+
+    task_a = _make_task(label="a", ordinal="1", return_code=0)
+    workflow = Workflow(environment={env_key: "set"}, parameters={}, flow=[task_a])
+
+    try:
+        FlowEngine().execute(workflow=workflow)
+        is_set = env_key in os.environ
+    finally:
+        os.environ.pop(env_key, None)
+
+    verification.assert_equal(is_set, False)
+    return
+
+
+# ---------------------------------------------------------------------------
+# FlowEngine.evaluate_expression - YAML booleans and numbers (MYT-812)
+# ---------------------------------------------------------------------------
+
+
+def test_execute_accepts_if_given_as_yaml_boolean_or_number() -> None:
+    """'if: true' and 'if: 1' are loaded by YAML as a bool and an int and run the node."""
+
+    document = os.linesep.join([
+        "name: ifs",
+        "flow:",
+        "  - task: yes-bool",
+        "    tasktype: ccai.taskplus.tasks.gitcheckout@GitCheckout",
+        "    if: true",
+        "  - task: yes-int",
+        "    tasktype: ccai.taskplus.tasks.gitcheckout@GitCheckout",
+        "    if: 1",
+    ])
+    workflow = Workflow.parse(io.StringIO(document))
+
+    result_code = FlowEngine().execute(workflow=workflow)
+
+    verification.assert_equal(result_code, 0)
+    return
+
+
+def test_evaluate_expression_yaml_false_returns_false() -> None:
+    """``evaluate_expression`` returns ``False`` for the YAML boolean ``false``."""
+
+    engine = FlowEngine()
+
+    result_value = engine.evaluate_expression(if_expr=False, environment={}, parameters={}, flowstate={})
+
+    verification.assert_equal(result_value, False)
+    return
+
+
+def test_evaluate_expression_with_list_raises_configuration_error() -> None:
+    """An 'if' value that is neither an expression, a boolean nor a number is a ConfigurationError."""
+
+    engine = FlowEngine()
+
+    raised = False
+    try:
+        engine.evaluate_expression(if_expr=["True"], environment={}, parameters={}, flowstate={})
+    except ConfigurationError:
+        raised = True
+
+    verification.assert_equal(raised, True)
     return
